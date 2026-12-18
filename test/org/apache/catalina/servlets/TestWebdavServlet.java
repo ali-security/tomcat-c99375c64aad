@@ -18,6 +18,10 @@ package org.apache.catalina.servlets;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.Hashtable;
 import java.util.List;
 import java.util.Map;
 
@@ -246,6 +250,76 @@ public class TestWebdavServlet extends TomcatBaseTest {
         client.connect();
         client.processRequest(true);
         Assert.assertEquals(WebdavStatus.SC_REQUEST_TOO_LONG, client.getStatusCode());
+    }
+
+
+    /*
+     * A recursive COPY (or MOVE) of a collection must not copy the special
+     * paths WEB-INF and META-INF to a location where they are accessible. Via
+     * HTTP the special paths can only be reached by recursing from the root of
+     * the web application (a request with a special path as the source is
+     * rejected) so the recursive copy is called directly for the special
+     * paths, as it would be for the children of the web application root.
+     */
+    @Test
+    public void testCopySkipsSpecialPaths() throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+
+        File appDir = new File(getTemporaryDirectory(), "webdav-copy-special");
+        addDeleteOnTearDown(appDir);
+        Assert.assertTrue(new File(appDir, "WEB-INF").mkdirs());
+        Assert.assertTrue(new File(appDir, "META-INF").mkdirs());
+        Assert.assertTrue(new File(appDir, "public").mkdirs());
+        Assert.assertTrue(new File(appDir, "copy").mkdirs());
+        writeFile(new File(appDir, "WEB-INF/secret.txt"), "web-inf-secret");
+        writeFile(new File(appDir, "META-INF/secret.txt"), "meta-inf-secret");
+        writeFile(new File(appDir, "public/file.txt"), "public");
+
+        Context ctxt = tomcat.addContext("", appDir.getAbsolutePath());
+
+        WebdavServlet servlet = new WebdavServlet();
+        Wrapper webdavServlet = Tomcat.addServlet(ctxt, "webdav", servlet);
+        webdavServlet.addInitParameter("readonly", "false");
+        webdavServlet.setLoadOnStartup(1);
+        ctxt.addServletMappingDecoded("/*", "webdav");
+
+        tomcat.start();
+
+        Method copyResource = WebdavServlet.class.getDeclaredMethod(
+                "copyResource", Hashtable.class, String.class, String.class);
+        copyResource.setAccessible(true);
+
+        // A normal collection is copied
+        Hashtable<String,Integer> errorList = new Hashtable<>();
+        Assert.assertEquals(Boolean.TRUE, copyResource.invoke(servlet, errorList, "/public", "/copy/public"));
+        Assert.assertTrue(errorList.toString(), errorList.isEmpty());
+        Assert.assertTrue(new File(appDir, "copy/public/file.txt").isFile());
+
+        // The special paths are silently skipped
+        errorList = new Hashtable<>();
+        Assert.assertEquals(Boolean.TRUE, copyResource.invoke(servlet, errorList, "/WEB-INF", "/copy/WEB-INF"));
+        Assert.assertTrue(errorList.toString(), errorList.isEmpty());
+        errorList = new Hashtable<>();
+        Assert.assertEquals(Boolean.TRUE, copyResource.invoke(servlet, errorList, "/META-INF", "/copy/META-INF"));
+        Assert.assertTrue(errorList.toString(), errorList.isEmpty());
+
+        Assert.assertFalse(new File(appDir, "copy/WEB-INF").exists());
+        Assert.assertFalse(new File(appDir, "copy/META-INF").exists());
+
+        // The content of the special paths must not have been exposed
+        ByteChunk res = new ByteChunk();
+        int rc = getUrl("http://localhost:" + getPort() + "/copy/WEB-INF/secret.txt", res, null);
+        Assert.assertEquals(HttpServletResponse.SC_NOT_FOUND, rc);
+        rc = getUrl("http://localhost:" + getPort() + "/copy/META-INF/secret.txt", res, null);
+        Assert.assertEquals(HttpServletResponse.SC_NOT_FOUND, rc);
+        rc = getUrl("http://localhost:" + getPort() + "/copy/public/file.txt", res, null);
+        Assert.assertEquals(HttpServletResponse.SC_OK, rc);
+        Assert.assertEquals("public", res.toString());
+    }
+
+
+    private static void writeFile(File file, String content) throws IOException {
+        Files.write(file.toPath(), content.getBytes(StandardCharsets.UTF_8));
     }
 
 
