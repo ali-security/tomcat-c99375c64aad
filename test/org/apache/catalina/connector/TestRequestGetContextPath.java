@@ -211,6 +211,16 @@ public class TestRequestGetContextPath {
     }
 
 
+    @Test(timeout = 10000)
+    public void testGetContextPathManySlashes() {
+        StringBuilder slashes = new StringBuilder();
+        for (int i = 0; i < 100000; i++) {
+            slashes.append('/');
+        }
+        doTestGetContextPath("/a/b", "/a" + slashes + "b/c", "/a" + slashes + "b");
+    }
+
+
     static void doTestGetContextPath(String canonicalContextPath, final String requestUri, String expected) {
         Connector connector = new Connector();
         final ServletContext servletContext = EasyMock.createMock(ServletContext.class);
