@@ -1020,7 +1020,10 @@ class Http2UpgradeHandler extends AbstractStream implements InternalHttpUpgradeH
                             synchronized (this) {
                                 tracker = backLogStreams.get(stream);
                             }
-                            if (tracker != null && tracker.getUnusedAllocation() == 0) {
+                            // A stream that has been reset (e.g. a sendfile response cancelled by the client) is woken
+                            // without an allocation. That is not a timeout so it must not close the connection. The
+                            // next iteration of the loop finds the stream can no longer write and exits.
+                            if (tracker != null && tracker.getUnusedAllocation() == 0 && stream.canWrite()) {
                                 if (log.isDebugEnabled()) {
                                     log.debug(sm.getString("upgradeHandler.noAllocation",
                                             connectionId, stream.getIdentifier()));
@@ -1092,6 +1095,21 @@ class Http2UpgradeHandler extends AbstractStream implements InternalHttpUpgradeH
      */
     protected SendfileState processSendfile(SendfileData sendfileData) {
         return SendfileState.DONE;
+    }
+
+
+    /*
+     * Removes a stream that will not write anything else (e.g. because it has been reset) from the backlog of streams
+     * waiting for an allocation from the connection flow control window so that the window is not allocated to it.
+     */
+    synchronized void removeFromBackLog(Stream stream) {
+        BacklogTracker tracker = backLogStreams.remove(stream);
+        if (tracker != null) {
+            backLogSize -= tracker.getRemainingReservation();
+            if (backLogSize < 0) {
+                backLogSize = 0;
+            }
+        }
     }
 
 
@@ -1231,7 +1249,7 @@ class Http2UpgradeHandler extends AbstractStream implements InternalHttpUpgradeH
     }
 
 
-    private void close() {
+    void close() {
         ConnectionState previous = connectionState.getAndSet(ConnectionState.CLOSED);
         if (previous == ConnectionState.CLOSED) {
             // Already closed
