@@ -140,6 +140,31 @@ public class TestHttp2Section_4_3 extends Http2TestBase {
     }
 
 
+    @Test
+    public void testHeaderDecodingErrorFieldValueCrLfInjection() throws Exception {
+        // CR and LF must never reach the application in a field value
+        doTestHeaderDecodingErrorKeepsTableInSync("x-bad", "a\r\nx-injected: b");
+    }
+
+
+    @Test
+    public void testHeaderDecodingErrorFieldValueNul() throws Exception {
+        doTestHeaderDecodingErrorKeepsTableInSync("x-bad", "a\u0000b");
+    }
+
+
+    @Test
+    public void testHeaderDecodingErrorIndexedFieldNameUpperCase() throws Exception {
+        doTestHeaderDecodingErrorFromDynamicTable("X-Bad", "ok");
+    }
+
+
+    @Test
+    public void testHeaderDecodingErrorIndexedFieldValueCrLf() throws Exception {
+        doTestHeaderDecodingErrorFromDynamicTable("x-bad", "a\r\nb");
+    }
+
+
     /**
      * A header field ({@code badHeaderName} / {@code badHeaderValue}) that {@link Stream#emitHeader(String, String)}
      * rejects is a stream error (RFC 9113, section 8.2.1), not a connection error, so the connection must remain open
@@ -206,6 +231,66 @@ public class TestHttp2Section_4_3 extends Http2TestBase {
 
         Assert.assertEquals("HPACK dynamic table should still be in sync with the client",
                 getSimpleResponseTrace(5), output.getTrace());
+    }
+
+
+    /**
+     * An invalid header field that was added to the HPACK dynamic table by an
+     * earlier (reset) request must also be rejected when a later request
+     * refers to it by index rather than sending it as a literal. The
+     * connection must remain usable afterwards.
+     *
+     * @param badHeaderName  The invalid name to use for the invalid header
+     * @param badHeaderValue The invalid value to use for the invalid header
+     */
+    private void doTestHeaderDecodingErrorFromDynamicTable(String badHeaderName, String badHeaderValue)
+            throws Exception {
+        // HTTP2 upgrade
+        http2Connect();
+
+        List<Header> headers = new ArrayList<>(5);
+        headers.add(new Header(":method", "GET"));
+        headers.add(new Header(":scheme", "http"));
+        headers.add(new Header(":path", "/simple"));
+        headers.add(new Header(":authority", "localhost:" + getPort()));
+        headers.add(new Header(badHeaderName, badHeaderValue));
+
+        // First request sends the invalid header as a literal with incremental
+        // indexing
+        byte[] frameHeader = new byte[9];
+        ByteBuffer headersPayload = ByteBuffer.allocate(128);
+        buildGetRequest(frameHeader, headersPayload, null, headers, 3);
+        writeFrame(frameHeader, headersPayload);
+
+        parser.readFrame(true);
+        Assert.assertEquals("3-RST-[" + Http2Error.PROTOCOL_ERROR.getCode() + "]\n", output.getTrace());
+        output.clearTrace();
+
+        // Second request is identical so every header field - including the
+        // invalid one - is sent as a reference to the dynamic / static table
+        byte[] frameHeader2 = new byte[9];
+        ByteBuffer headersPayload2 = ByteBuffer.allocate(128);
+        buildGetRequest(frameHeader2, headersPayload2, null, headers, 5);
+        for (int i = headersPayload2.position(); i < headersPayload2.limit(); i++) {
+            Assert.assertTrue("Expected only indexed header field representations",
+                    (headersPayload2.get(i) & 0x80) != 0);
+        }
+        writeFrame(frameHeader2, headersPayload2);
+
+        parser.readFrame(true);
+        Assert.assertEquals("5-RST-[" + Http2Error.PROTOCOL_ERROR.getCode() + "]\n", output.getTrace());
+        output.clearTrace();
+
+        // The connection must still be usable
+        byte[] frameHeader3 = new byte[9];
+        ByteBuffer headersPayload3 = ByteBuffer.allocate(128);
+        buildSimpleGetRequest(frameHeader3, headersPayload3, null, 7);
+        writeFrame(frameHeader3, headersPayload3);
+
+        parser.readFrame(true);
+        parser.readFrame(true);
+
+        Assert.assertEquals(getSimpleResponseTrace(7), output.getTrace());
     }
 
 
