@@ -307,6 +307,53 @@ public class TestMapper extends LoggingBaseTest {
     }
 
     @Test
+    public void testMapTrailingPeriod() throws Exception {
+        // An absolute (fully qualified) host name has to be mapped to the same
+        // virtual host as the host name without the trailing period. The SNI
+        // host name check (strictSni) ignores the trailing period so the
+        // request must not end up at a different virtual host.
+        MappingData mappingData = new MappingData();
+        MessageBytes host = MessageBytes.newInstance();
+        host.setString("iowejoiejfoiew.");
+        MessageBytes uri = MessageBytes.newInstance();
+        uri.setString("/foo/bar/blah/bobou/foo");
+        uri.toChars();
+        uri.getCharChunk().setLimit(-1);
+
+        mapper.map(host, uri, null, mappingData);
+        Assert.assertEquals("blah7", mappingData.host.getName());
+        Assert.assertEquals("context2", mappingData.context.getName());
+        Assert.assertEquals("wrapper5", mappingData.wrapper.getName());
+        // The host name has to be left unchanged
+        Assert.assertEquals("iowejoiejfoiew.", host.getCharChunk().toString());
+
+        // Host names are not case sensitive
+        mappingData.recycle();
+        host.recycle();
+        host.setString("IOWEJOIEJFOIEW.");
+        mapper.map(host, uri, null, mappingData);
+        Assert.assertEquals("blah7", mappingData.host.getName());
+        Assert.assertEquals("IOWEJOIEJFOIEW.", host.getCharChunk().toString());
+
+        // Wildcard host
+        mappingData.recycle();
+        host.recycle();
+        host.setString("foo.net.");
+        mapper.map(host, uri, null, mappingData);
+        Assert.assertEquals("blah16", mappingData.host.getName());
+        Assert.assertEquals("context4", mappingData.context.getName());
+        Assert.assertEquals("foo.net.", host.getCharChunk().toString());
+
+        // Unknown host uses the default host
+        mappingData.recycle();
+        host.recycle();
+        host.setString("unknown.");
+        mapper.map(host, uri, null, mappingData);
+        Assert.assertEquals("blah3", mappingData.host.getName());
+        Assert.assertEquals("unknown.", host.getCharChunk().toString());
+    }
+
+    @Test
     public void testAddRemoveContextVersion() throws Exception {
         final String hostName = "iowejoiejfoiew";
         final int iowPos = 4;
