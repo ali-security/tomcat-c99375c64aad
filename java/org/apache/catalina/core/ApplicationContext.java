@@ -397,7 +397,17 @@ public class ApplicationContext implements ServletContext {
         if (path == null) {
             return null;
         }
-        if (!path.startsWith("/")) {
+        /*
+         * The path must start with a '/'. The exception is a path from
+         * AsyncContext.dispatch(). That is a substring of the request URI and,
+         * as the connector may treat an encoded solidus (%2f) as a path
+         * separator, it may start with one. Such a path is only valid if
+         * encoded paths are used for dispatchers. That is checked once the
+         * query string and path parameters have been removed.
+         */
+        boolean startsWithEncodedSeparator = AsyncContextImpl.uriEncoded.get().booleanValue() &&
+                (path.regionMatches(true, 0, "%2f", 0, 3) || path.regionMatches(true, 0, "%5c", 0, 3));
+        if (!path.startsWith("/") && !startsWithEncodedSeparator) {
             throw new IllegalArgumentException(
                     sm.getString("applicationContext.requestDispatcher.iae", path));
         }
@@ -417,6 +427,16 @@ public class ApplicationContext implements ServletContext {
 
         // Remove path parameters
         String uriNoParams = org.apache.catalina.util.RequestUtil.stripPathParams(uri, null);
+
+        if (startsWithEncodedSeparator) {
+            if (!getContext().getDispatchersUseEncodedPaths()) {
+                // The path was decoded before the dispatch so this was a
+                // double encoded solidus which is not a path separator
+                throw new IllegalArgumentException(
+                        sm.getString("applicationContext.requestDispatcher.iae", path));
+            }
+            uriNoParams = "/" + uriNoParams.substring(3);
+        }
 
         // Then normalize
         String normalizedUri = RequestUtil.normalize(uriNoParams);
